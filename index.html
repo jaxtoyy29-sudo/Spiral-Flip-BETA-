@@ -9,10 +9,15 @@
 :root{color-scheme:dark}
 html,body{margin:0;height:100%;overflow:hidden;background:#17104a}
 canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none}
+.bar{position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);left:0;right:0;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}button,input{font:700 16px system-ui,sans-serif;padding:11px 14px;border-radius:10px;border:0;background:#3a2f80;color:#fff}input{background:#fff;color:#17104a;width:7em;text-transform:uppercase}.panel{position:fixed;inset:0;overflow:auto;background:#17104af5;color:#fff;font:16px/1.5 system-ui,sans-serif;padding:calc(env(safe-area-inset-top,0px) + 20px) 20px 30px;text-align:center}.panel li{text-align:left;margin:8px 0}[hidden]{display:none!important}
 </style>
 </head>
 <body>
 <canvas id="c" aria-label="Spiral Flip game. Drag or use arrow keys to move, tap or press space to jump."></canvas>
+<div class="bar" id="bar"><button id="songBtn"></button><button id="guideBtn">Orb guide</button><button id="onlineBtn">Online</button><button id="raceBtn" hidden>Start race</button></div>
+<div class="panel" id="guide" hidden><h2>Orb guide</h2><p>Jump into an orb to use it.</p><ul><li><b style="color:#fff;font-size:24px">●</b> Shield: survive one hit</li><li><b style="color:#ff9a2e;font-size:24px">●</b> Slow motion, 5–10s</li><li><b style="color:#3d7bff;font-size:24px">●</b> Double points, 5–10s</li><li><b style="color:#ff5fd2;font-size:24px">●</b> Blast: clears walls and missiles, +100</li><li><b style="color:#b9b4d9;font-size:24px">●</b> Ghost: pass through hits, 5–10s</li><li><b style="color:#35e6ff;font-size:24px">●</b> Rails in space, 5–10s. Swipe to move</li><li><b style="color:#c36bff;font-size:24px">●</b> Center dash, 2s</li><li><b style="color:#ffd92e;font-size:24px">●</b> Flip 180°</li><li><b style="color:#3dff6e;font-size:24px">●</b> Clone, 5–10s. Top and bottom halves steer</li></ul><button data-close>Close</button></div>
+<div class="panel" id="online" hidden><h2>Race a friend</h2><p><button id="hostBtn">Create a code</button></p><p><input id="code" maxlength="4" placeholder="Code" aria-label="Friend’s code"> <button id="joinBtn">Join</button></p><p id="msg" role="status"></p><button data-close>Close</button></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const cv=document.getElementById('c'),g=cv.getContext('2d');
 const TAU=Math.PI*2,JUMP=.8;
@@ -27,7 +32,13 @@ function reset(){ps=[cube0(Math.PI/2)];t=score=0;blocks=[];orb=null;nextBlock=1.
 const drags=new Map();
 // Grieg, In the Hall of the Mountain King (1875): [MIDI pitch, length in eighths]
 const A=[[59,1],[61,1],[62,1],[64,1],[66,1],[62,1],[66,2]];
-const SONG=[...A,[65,1],[61,1],[65,2],[64,1],[60,1],[64,2],...A.slice(0,6),[66,1],[71,1],[69,1],[66,1],[62,1],[66,1],[69,4]];
+const KING=[...A,[65,1],[61,1],[65,2],[64,1],[60,1],[64,2],...A.slice(0,6),[66,1],[71,1],[69,1],[66,1],[62,1],[66,1],[69,4]];
+const line=str=>str.split(' ').map(x=>{const [m,l]=x.split(':');return [+m,+l||1]});
+const SONGS=[['Mountain King',KING],
+ ['Ode to Joy',line('64 64 65 67 67 65 64 62 60 60 62 64 64:1.5 62:.5 62:2 64 64 65 67 67 65 64 62 60 60 62 64 62:1.5 60:.5 60:2')],
+ ['Korobeiniki',line('76:2 71 72 74:2 72 71 69:2 69 72 76:2 74 72 71:3 72 74:2 76:2 72:2 69:2 69:2')],
+ ['Für Elise',line('76 75 76 75 76 71 74 72 69:3 60 64 69 71:3 64 68 71 72:3')]];
+let song=0,wr=Math.random;
 const SPEED=1.2;let noteAt,ni,ca,ac,warp=0,pop=null,rail=null;
 // rail ride: 3 rails in space; the rail you are on breaks away on the beat
 let night=false,fx,miss,nextM;
@@ -136,7 +147,7 @@ reset();
 // with two cubes, the higher one belongs to the top half of the screen
 function pick(top){if(ps.length<2)return ps[0];const [hi,lo]=[...ps].sort((p,q)=>Math.sin(p.a)-Math.sin(q.a));return top?hi:lo}
 function jump(p){if(state!=='play')return;if(!rail&&p.jt<0)p.jt=0}
-function press(){sound();if(state==='start'||(state==='over'&&performance.now()-overAt>600)){reset();state='play';return true}return false}
+function press(){sound();if(conn&&conn.open)return false;if(state==='start'||(state==='over'&&performance.now()-overAt>600)){reset();state='play';return true}return false}
 cv.addEventListener('pointerdown',e=>{if(state!=='play'&&Math.abs(e.clientY-(H-55))<28){night=!night;return}if(press())return;
  drags.set(e.pointerId,{p:pick(e.clientY<cy),x:e.clientX,y:e.clientY,moved:0,sx:e.clientX,sy:e.clientY,at:performance.now()});
  try{cv.setPointerCapture(e.pointerId)}catch(_){}});
@@ -170,10 +181,10 @@ function update(dt){
  }
  // one wall per note; it reaches the cube exactly when the note sounds
  while(noteAt-t<=2.5){
-  const k=ni%SONG.length,[m,len]=SONG[k];
-  if(ni%4===0)ca+=(Math.random()<.5?-1:1)*(1+Math.random()*1.5);
+  const tune=SONGS[song][1],[m,len]=tune[ni%tune.length];
+  if(ni%4===0)ca+=(wr()<.5?-1:1)*(1+wr()*1.5);
   // half-width: 1/10 of the circle up to 1/2
-  const w=Math.PI*(len>2?.5:len>1?.25+Math.random()*.15:.1+Math.random()*.1);
+  const w=Math.PI*(len>2?.5:len>1?.25+wr()*.15:.1+wr()*.1);
   blocks.push({at:noteAt,z:(noteAt-t)*SPEED,a:ca,w,m,i:ni});
   // tempo ramps with play time: eighth note 0.4s at the start, 0.2s by 30s
   noteAt+=len*Math.max(.2,.42-.22*noteAt/30);ni++;
@@ -256,7 +267,7 @@ function draw(now){
   font(17);
   const lines=state==='start'?['Drag in circles to move 360°','Tap to jump','Yellow orb: flip 180°','Green orb: clone yourself','Purple orb: 2-second center dash','Spin fast circles for combo points','Cyan orb: ride rails in space','New orbs show their power','Top and bottom halves steer each cube','Every note sends a red wall: dodge it']:['Best: '+best];
   lines.forEach((l,i)=>g.fillText(l,cx,cy-35+i*26));
-  g.fillStyle='#ffd92e';font(22);g.fillText(state==='start'?'Tap to play':'Tap to play again',cx,cy+210);
+  g.fillStyle='#ffd92e';font(22);g.fillText(state==='start'?'Tap to play':conn&&conn.open?'Online race':'Tap to play again',cx,cy+210);
   g.fillStyle=night?'#ff3b4e':'#3a2f80';g.fillRect(cx-115,H-80,230,48);g.fillStyle='#fff';font(18);g.fillText('Nightmare mode: '+(night?'on':'off'),cx,H-50);
  }
 }
@@ -272,12 +283,62 @@ function cube(p){
  g.restore();g.globalAlpha=1;
  if(fx.shield){g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.arc(cx+Math.cos(a)*d,cy+Math.sin(a)*d,h,0,TAU);g.stroke()}
 }
+// online race: peer to peer, same song and same walls
+let peer,conn,foe=null,sent=0;
+const $=id=>document.getElementById(id);
+const tell=x=>$('msg').textContent=x;
+const label=()=>$('songBtn').textContent='Song: '+SONGS[song][0];label();
+$('songBtn').onclick=()=>{song=(song+1)%SONGS.length;label()};
+$('guideBtn').onclick=()=>$('guide').hidden=false;
+$('onlineBtn').onclick=()=>$('online').hidden=false;
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('.panel').hidden=true);
+function begin(m){
+ let n=m.seed;wr=()=>(n=(n*16807)%2147483647)/2147483647;
+ song=m.song;label();reset();foe={a:Math.PI/2,score:0,dead:false};state='play';$('online').hidden=$('guide').hidden=true;
+}
+function link(c,host){
+ conn=c;
+ c.on('open',()=>{tell(host?'Friend joined! Close this and tap Start race.':'Connected! Waiting for your friend to start.')});
+ c.on('data',m=>{if(m.go)begin(m.go);else foe=m});
+ c.on('close',()=>{conn=null;foe=null;wr=Math.random;tell('Your friend left.')});
+}
+function makePeer(id){
+ if(!window.Peer){tell('Online play could not load.');return null}
+ sound();if(peer)peer.destroy();conn=null;
+ peer=new Peer(id);
+ peer.on('error',()=>tell('Could not connect. Check the code and try again.'));
+ return peer;
+}
+$('hostBtn').onclick=()=>{
+ const code=Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.random()*23|0]).join('');
+ tell('Connecting…');if(!makePeer('spiralflip-'+code))return;
+ peer.on('open',()=>tell('Your code is '+code+'. Send it to a friend.'));
+ peer.on('connection',c=>link(c,true));
+};
+$('joinBtn').onclick=()=>{
+ const code=$('code').value.trim().toUpperCase();if(code.length!==4){tell('Type the 4-letter code.');return}
+ tell('Connecting…');if(!makePeer())return;
+ peer.on('open',()=>link(peer.connect('spiralflip-'+code),false));
+};
+let hosting=false;
+$('hostBtn').addEventListener('click',()=>hosting=true);$('joinBtn').addEventListener('click',()=>hosting=false);
+$('raceBtn').onclick=()=>{const go={seed:1+Math.random()*1e9|0,song};sound();conn.send({go});begin(go)};
+function net(now){
+ $('bar').hidden=state==='play';
+ $('raceBtn').hidden=!(hosting&&conn&&conn.open&&(!foe||foe.dead));
+ if(conn&&conn.open&&foe&&now-sent>100){sent=now;conn.send({a:ps[0].a,score:Math.floor(score),dead:state!=='play'})}
+ if(!foe)return;
+ if(state==='play'&&!rail&&!foe.dead){const d=R*.9;g.globalAlpha=.45;g.fillStyle='#ff5fa2';g.fillRect(cx+Math.cos(foe.a)*d-R*.08,cy+Math.sin(foe.a)*d-R*.08,R*.16,R*.16);g.globalAlpha=1}
+ const mine=Math.floor(score),end=state==='over'&&foe.dead;
+ g.textAlign='center';g.fillStyle='#ff9fc8';g.font='700 18px system-ui,sans-serif';
+ g.fillText(end?(mine>foe.score?'You win! ':mine<foe.score?'Friend wins. ':'Tie. ')+'Friend: '+foe.score:'Friend: '+foe.score+(foe.dead?' (crashed)':''),cx,H-100);
+}
 let last=0;
 function loop(now){
  const dt=Math.min((now-last)/1000,.033);last=now;
  if(state==='play'){const d=dt*(fx.slow>t?.6:1),s0=score;update(d);if(fx.x2>t)score+=score-s0;if(state==='play')missiles(d)}
  for(const p of ps)p.flip*=Math.pow(.001,dt*1.6);flash=Math.max(0,flash-dt*3);
- draw(now);requestAnimationFrame(loop);
+ draw(now);net(now);requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 </script>
